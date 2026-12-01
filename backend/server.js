@@ -11,6 +11,39 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// MongoDB connection reuse for Vercel requests
+let connectionPromise;
+
+async function connectDB() {
+  if (mongoose.connection.readyState === 1) {
+    return;
+  }
+
+  if (!process.env.MONGO_URI) {
+    throw new Error('MONGO_URI environment variable is missing');
+  }
+
+  if (!connectionPromise) {
+    connectionPromise = mongoose.connect(process.env.MONGO_URI)
+      .catch((error) => {
+        connectionPromise = null;
+        throw error;
+      });
+  }
+
+  await connectionPromise;
+}
+
+// Connect to MongoDB before handling API requests
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Home route
 app.get('/', (req, res) => {
   res.send('ShopEase Backend is Running!');
@@ -42,7 +75,7 @@ app.get('/api/products', async (req, res) => {
   }
 });
 
-// Add a new product
+// Add one product
 app.post('/api/products', async (req, res) => {
   try {
     const product = await Product.create(req.body);
@@ -60,27 +93,73 @@ app.post('/api/products', async (req, res) => {
   }
 });
 
-// Connect MongoDB and start server
-const PORT = Number(process.env.PORT) || 5000;
-
-async function startServer() {
+// Bulk import products
+app.post('/api/products/bulk', async (req, res) => {
   try {
-    await mongoose.connect(process.env.MONGO_URI);
-    console.log('MongoDB connected successfully!');
+    const items = req.body.products;
 
-    const server = app.listen(PORT, '0.0.0.0', () => {
-      console.log(`ShopEase server running at http://localhost:${PORT}`);
+    if (!Array.isArray(items) || !items.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'Products array required'
+      });
+    }
+
+    const docs = items.map((p) => ({
+      name: p.name,
+      category: p.category,
+      price: p.price,
+      description:
+        typeof p.details === 'string'
+          ? p.details
+          : p.description || '',
+      image: p.image || '',
+      stock: p.stock ?? 10,
+      label: p.label || ''
+    }));
+
+    const saved = await Product.insertMany(docs);
+
+    res.status(201).json({
+      success: true,
+      count: saved.length,
+      message: 'Products imported successfully'
     });
-
-    server.on('error', (error) => {
-      console.error('Server error:', error.message);
-    });
-
   } catch (error) {
-    console.error('Startup error:', error.message);
-    process.exitCode = 1;
+    res.status(400).json({
+      success: false,
+      message: error.message
+    });
   }
+});
+
+// Error handler
+app.use((error, req, res, next) => {
+  console.error('API Error:', error.message);
+
+  res.status(500).json({
+    success: false,
+    message: 'Server error. Please try again.'
+  });
+});
+
+// Local development only
+if (require.main === module) {
+  const PORT = Number(process.env.PORT) || 5000;
+
+  connectDB()
+    .then(() => {
+      console.log('MongoDB connected successfully!');
+
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`ShopEase server running at http://localhost:${PORT}`);
+      });
+    })
+    .catch((error) => {
+      console.error('Startup error:', error.message);
+      process.exitCode = 1;
+    });
 }
 
-startServer();
-app.post("/api/products/bulk", async (req,res)=>{try{const items=req.body.products;if(!Array.isArray(items)||!items.length)return res.status(400).json({success:false,message:"Products array required"});const docs=items.map(p=>({name:p.name,category:p.category,price:p.price,description:typeof p.details==="string"?p.details:p.description||"",image:p.image||"",stock:p.stock??10,label:p.label||""}));const saved=await Product.insertMany(docs);res.status(201).json({success:true,count:saved.length,message:"Products imported successfully"});}catch(e){res.status(400).json({success:false,message:e.message});}});
+// Export Express app for Vercel
+module.exports = app;
