@@ -1,7 +1,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import './App.css'
-import { categories, products } from './data/products'
+import { categories, products as localProducts } from './data/products'
 
 const formatPrice = price =>
   `Rs. ${Number(price).toLocaleString('en-PK')}`
@@ -37,6 +37,7 @@ const categoryIcons = {
 }
 
 function App() {
+  const [products, setProducts] = useState(localProducts)
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [visibleCount, setVisibleCount] = useState(12)
@@ -79,6 +80,53 @@ function App() {
   })
 
   const [paymentMethod, setPaymentMethod] = useState('Cash on Delivery')
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadProducts() {
+      try {
+        const response = await fetch(
+          `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/products`
+        )
+        if (!response.ok) throw new Error(`API request failed (${response.status})`)
+
+        const data = await response.json()
+        if (!data.success || !Array.isArray(data.products) || data.products.length === 0) {
+          throw new Error('The API did not return a product list.')
+        }
+
+        const localByName = new Map(
+          localProducts.map(product => [product.name.trim().toLowerCase(), product])
+        )
+        const apiProducts = data.products.map(item => {
+          const local = localByName.get(String(item.name || '').trim().toLowerCase())
+          return {
+            ...local,
+            ...item,
+            id: String(item._id || item.id || local?.id || item.name),
+            price: Number(item.price ?? local?.price ?? 0),
+            image: item.image || local?.image || '',
+            label: item.label || local?.label || '',
+            details: local?.details || {
+              description: item.description || 'Product information will be updated soon.',
+              colors: colorOptions,
+              sizes: []
+            }
+          }
+        })
+
+        if (!cancelled) {
+          setProducts(apiProducts)
+        }
+      } catch (error) {
+        console.warn('ShopEase is using its local catalogue:', error.message)
+      }
+    }
+
+    loadProducts()
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     localStorage.setItem('shopease-cart', JSON.stringify(cart))
@@ -331,11 +379,6 @@ function App() {
 
         <div className="product-price">
           {formatPrice(product.price)}
-        </div>
-
-        <div className="product-rating">
-          <span>★★★★★</span>
-          <small>Product details available</small>
         </div>
 
         <div className="product-bottom">
